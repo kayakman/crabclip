@@ -72,10 +72,14 @@ it. Drag snippets and folders to reorder them or move them into another
 folder. Folders made or emptied here stay until deleted.
 
 Global shortcuts (Preferences › General and › Snippets): "Show history with",
-"Show folders with" and "Show preferences with" take one shortcut or several
-separated by commas (`alt+shift+cmd+v, ctrl+shift+cmd+v`), in global-hotkey
-syntax: modifiers `cmd`, `alt`, `ctrl`, `shift` and a key (`v`, `1`, `Space`,
-`F5`, `Comma`, `ArrowUp`…). A folder's shortcut (set on the folder in the
+"Show folders with" and "Show preferences with" each take one shortcut or
+several, shown as ⇧⌘B. They are recorded, like in Clipy: click one (or + to add
+another) and press the keys. A shortcut needs ⌘, ⌥ or ⌃ (F keys may go alone);
+while recording, Esc cancels and ⌫ removes it, and crabclip's own shortcuts are
+paused, so pressing one records it instead of opening its window. The key is
+kept by its place on the keyboard, so it works the same with any layout. In the
+settings database they are stored in global-hotkey syntax, comma-separated
+(`alt+shift+cmd+v, ctrl+shift+cmd+v`). A folder's shortcut (set on the folder in the
 snippet editor) opens the history straight into it. Renamed or moved in the
 editor, the folder keeps its shortcut; deleted, the shortcut goes. A folder that
 goes away otherwise (its last clip left through ⌘L) keeps its shortcut, listed

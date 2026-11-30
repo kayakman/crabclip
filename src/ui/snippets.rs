@@ -4,6 +4,7 @@
 //! and drag and drop to reorder or move them.
 
 use super::app;
+use super::recorder::{Recorder, Target};
 use crate::db::{AppInfo, Entry, Rep};
 use crate::ingest::Capture;
 use crate::{hotkeys, log};
@@ -28,7 +29,6 @@ const ADD_FOLDER: isize = 1;
 const ADD_SNIPPET: isize = 2;
 const REMOVE: isize = 3;
 const RENAME: isize = 4;
-const SET_SHORTCUT: isize = 5;
 const SAVE: isize = 6;
 const DROP_GONE: isize = 7;
 
@@ -70,7 +70,7 @@ struct Ui {
     outline: Retained<NSOutlineView>,
     folder_pane: Retained<NSView>,
     folder_name: Retained<NSTextField>,
-    folder_hotkey: Retained<NSTextField>,
+    folder_hotkey: Retained<Recorder>,
     folder_info: Retained<NSTextField>,
     snippet_pane: Retained<NSView>,
     snippet_head: Retained<NSTextField>,
@@ -313,10 +313,8 @@ pub fn build(mtm: MainThreadMarker, view: &NSView, top: f64, w: f64) -> (Retaine
     folder_pane.addSubview(&folder_name);
     folder_pane.addSubview(&button(pw - 78.0, h - 36.0, 78.0, "Rename", RENAME));
     folder_pane.addSubview(&label("Shortcut:", rect(0.0, h - 64.0, 70.0, 18.0), false));
-    let folder_hotkey = field(rect(74.0, h - 67.0, pw - 154.0, 24.0), SET_SHORTCUT);
-    folder_hotkey.setPlaceholderString(Some(&ns("none, e.g. ctrl+alt+cmd+1")));
+    let folder_hotkey = Recorder::new(mtm, rect(74.0, h - 67.0, pw - 74.0, 24.0), Target::Folder(String::new()), "Click to record");
     folder_pane.addSubview(&folder_hotkey);
-    folder_pane.addSubview(&button(pw - 78.0, h - 70.0, 78.0, "Set", SET_SHORTCUT));
     let folder_info = label("", rect(74.0, h - 150.0, pw - 74.0, 70.0), true);
     folder_pane.addSubview(&folder_info);
     view.addSubview(&folder_pane);
@@ -527,12 +525,12 @@ impl Editor {
                 let path = a.db.folder_path(id).unwrap_or_default();
                 let name = path.rsplit('/').next().unwrap_or("").to_string();
                 ui.folder_name.setStringValue(&ns(&name));
-                ui.folder_hotkey.setStringValue(&ns(&folder_hotkey(&a.settings.borrow(), &path)));
+                ui.folder_hotkey.set_target(Target::Folder(path.clone()));
                 let kids = self.ivars().children.borrow().get(&id).cloned().unwrap_or_default();
                 let nf = kids.iter().filter(|k| matches!(k, Item::Folder(_))).count();
                 let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
                 ui.folder_info.setStringValue(&ns(&format!(
-                    "{} · {} in /{path}.\nThe shortcut opens the history right in it.\n− deletes the folder and the folders in it; their clips stay in the history.",
+                    "{} · {} in /{path}.\nThe shortcut opens the history right in it: click it, or +, and press the keys.\n− deletes the folder and the folders in it; their clips stay in the history.",
                     count(nf, "folder", "folders"),
                     count(kids.len() - nf, "snippet", "snippets"),
                 )));
@@ -705,7 +703,6 @@ impl Editor {
             ADD_SNIPPET => self.add_snippet(),
             REMOVE => self.remove(),
             RENAME => self.rename(),
-            SET_SHORTCUT => self.set_shortcut(),
             SAVE => {
                 self.save_edits();
                 let shown = self.ivars().shown.get();
@@ -844,19 +841,9 @@ impl Editor {
         }
     }
 
-    fn set_shortcut(&self) {
-        let a = app();
-        let Shown::Folder(id) = self.ivars().shown.get() else { return };
-        let path = a.db.folder_path(id).unwrap_or_default();
-        let text = hotkeys::join(&hotkeys::split(&self.ui().folder_hotkey.stringValue().to_string()));
-        super::prefs::set_hotkeys(&text, |s| {
-            // One entry per folder: what was there is replaced.
-            s.folder_shortcuts.retain(|f| f.folder.to_lowercase() != path.to_lowercase());
-            if !text.is_empty() {
-                s.folder_shortcuts.push(crate::settings::FolderShortcut { folder: path.clone(), hotkey: text.clone() });
-            }
-        });
-        self.ui().folder_hotkey.setStringValue(&ns(&folder_hotkey(&a.settings.borrow(), &path)));
+    /// Shortcuts changed elsewhere (a recorder, an import): show them.
+    pub fn reload_shortcut(&self) {
+        self.ui().folder_hotkey.reload();
         self.show_gone();
     }
 
@@ -992,17 +979,6 @@ fn not_editable(d: &crate::db::Detail, sealed: bool) -> Option<&'static str> {
 /// Text with formatting (RTF, HTML) besides the plain text.
 fn is_rich(d: &crate::db::Detail) -> bool {
     d.types.split(',').any(|t| matches!(t.trim(), "public.rtf" | "public.html" | "Apple HTML pasteboard type" | "NeXT Rich Text Format v1.0 pasteboard type"))
-}
-
-/// A folder's shortcut as set ("" for none).
-fn folder_hotkey(s: &crate::settings::Settings, path: &str) -> String {
-    let specs: Vec<String> = s
-        .folder_shortcuts
-        .iter()
-        .filter(|f| f.folder.to_lowercase() == path.to_lowercase())
-        .flat_map(|f| hotkeys::split(&f.hotkey))
-        .collect();
-    hotkeys::join(&specs)
 }
 
 /// Folder shortcuts whose folder isn't there anymore.

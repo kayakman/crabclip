@@ -1,6 +1,7 @@
 //! Preferences window, built in code. Every control applies immediately.
 
 use super::app;
+use super::recorder::{Recorder, Target};
 use crate::hotkeys;
 use crate::settings::{Settings, UI_SCALES, ui_scale_stop};
 use crate::{log, timefmt};
@@ -29,9 +30,9 @@ struct Prefs {
     window: Retained<NSWindow>,
     /// The page of each tab.
     tabs: Vec<Retained<NSView>>,
-    hotkey: Retained<NSTextField>,
-    folder_hotkey: Retained<NSTextField>,
-    prefs_hotkey: Retained<NSTextField>,
+    hotkey: Retained<Recorder>,
+    folder_hotkey: Retained<Recorder>,
+    prefs_hotkey: Retained<Recorder>,
     /// Preferences › Snippets: folders and snippets.
     editor: Retained<super::snippets::Editor>,
     open_at: Retained<NSPopUpButton>,
@@ -135,20 +136,13 @@ impl Form<'_> {
         b
     }
 
-    /// A shortcut field with its Set button (both send `tag`).
-    fn hotkey(&mut self, text: &str, value: &str, placeholder: &str, tag: isize) -> Retained<NSTextField> {
+    /// A shortcut recorder: click a shortcut, or +, and press the keys.
+    fn hotkey(&mut self, text: &str, target: Target, placeholder: &str) -> Retained<Recorder> {
         self.label(text);
-        let f = self.field(220.0, 316.0, value);
-        if !placeholder.is_empty() {
-            f.setPlaceholderString(Some(&ns(placeholder)));
-        }
-        unsafe {
-            f.setAction(Some(sel!(prefAction:)));
-        }
-        f.setTag(tag);
-        self.button(540.0, 70.0, "Set", tag);
+        let r = Recorder::new(self.mtm, rect(220.0, self.y, 390.0, 24.0), target, placeholder);
+        self.view.addSubview(&r);
         self.y -= 30.0;
-        f
+        r
     }
 
     fn inline_label(&mut self, x: f64, w: f64, text: &str) {
@@ -242,13 +236,13 @@ fn fill(window: &NSWindow) {
     let mtm = a.mtm;
     let s = a.settings.borrow().clone();
     let target: &AnyObject = &a.handler;
-    let hotkey_note = "e.g. cmd+alt+v, ctrl+shift+space, cmd+shift+KeyC. Several: separate them with commas.";
+    let hotkey_note = "Click a shortcut and press new keys, or + to add another. While recording, Esc cancels and ⌫ removes it.";
 
     // General
     let general = page(mtm);
     let mut f = Form { mtm, view: &general, y: PAGE_TOP, target };
-    let hotkey = f.hotkey("Show history with:", &s.hotkey, "", 101);
-    let prefs_hotkey = f.hotkey("Show preferences with:", &s.prefs_hotkey, "none: ⌘, in the history", 108);
+    let hotkey = f.hotkey("Show history with:", Target::History, "Click to record a shortcut");
+    let prefs_hotkey = f.hotkey("Show preferences with:", Target::Prefs, "none: ⌘, in the history");
     f.note(hotkey_note);
     f.label("Behavior:");
     let login = f.check("Launch at login (restarts if it ever crashes)", s.launch_at_login);
@@ -331,7 +325,7 @@ fn fill(window: &NSWindow) {
     // Snippets
     let snippets = page(mtm);
     let mut f = Form { mtm, view: &snippets, y: PAGE_TOP, target };
-    let folder_hotkey = f.hotkey("Show folders with:", &s.folder_hotkey, "none: type / in the history", 106);
+    let folder_hotkey = f.hotkey("Show folders with:", Target::Folders, "none: type / in the history");
     f.note(hotkey_note);
     let (editor, y) = super::snippets::build(mtm, &snippets, f.y, PAGE_W);
     f.y = y;
@@ -505,14 +499,34 @@ fn bring_forward(w: &NSWindow) {
     w.orderFrontRegardless();
 }
 
-/// Preferences is closing (button, ⌘W or ⌘, again): back to the history.
-pub fn closing(n: &NSNotification) {
-    let is_prefs = PREFS.with(|p| {
+/// The window `n` is about is Preferences.
+fn is_prefs_window(n: &NSNotification) -> bool {
+    PREFS.with(|p| {
         p.borrow().as_ref().is_some_and(|p| {
             n.object().is_some_and(|o| std::ptr::eq(&*o as *const AnyObject, &*p.window as *const NSWindow as *const AnyObject))
         })
-    });
-    if is_prefs {
+    })
+}
+
+/// Preferences went to the background (another app, a click elsewhere):
+/// a shortcut being recorded stops, and the global shortcuts come back.
+pub fn resigned_key(n: &NSNotification) {
+    if is_prefs_window(n) {
+        let w = PREFS.with(|p| p.borrow().as_ref().map(|p| p.window.clone()));
+        if let Some(w) = w {
+            w.makeFirstResponder(None);
+        }
+    }
+}
+
+/// Preferences is closing (button, ⌘W or ⌘, again): back to the history.
+pub fn closing(n: &NSNotification) {
+    if is_prefs_window(n) {
+        // A shortcut being recorded stops (the global ones come back).
+        let w = PREFS.with(|p| p.borrow().as_ref().map(|p| p.window.clone()));
+        if let Some(w) = w {
+            w.makeFirstResponder(None);
+        }
         if let Some(ed) = PREFS.with(|p| p.borrow().as_ref().map(|p| p.editor.clone())) {
             ed.leave();
         }
@@ -662,21 +676,6 @@ pub fn changed(_sender: Option<&AnyObject>) {
 pub fn action(sender: Option<&AnyObject>) {
     let tag: isize = sender.map(|s| unsafe { msg_send![s, tag] }).unwrap_or(0);
     match tag {
-        101 | 106 | 108 => {
-            let text = PREFS.with(|p| {
-                p.borrow().as_ref().map(|p| match tag {
-                    101 => p.hotkey.stringValue(),
-                    106 => p.folder_hotkey.stringValue(),
-                    _ => p.prefs_hotkey.stringValue(),
-                })
-            });
-            let Some(text) = text.map(|t| hotkeys::join(&hotkeys::split(&t.to_string()))) else { return };
-            set_hotkeys(&text, |s| match tag {
-                101 => s.hotkey = text.clone(),
-                106 => s.folder_hotkey = text.clone(),
-                _ => s.prefs_hotkey = text.clone(),
-            });
-        }
         105 => import_clipy(),
         102 => {
             let url = NSURL::fileURLWithPath(&ns(&crate::db::Db::default_path().display().to_string()));
@@ -739,13 +738,13 @@ pub(super) fn set_hotkeys(typed: &str, edit: impl FnOnce(&mut Settings)) {
 
 /// The shortcut fields show the settings (as saved, or put back).
 fn sync_hotkeys() {
-    let s = app().settings.borrow().clone();
     PREFS.with(|p| {
         let p = p.borrow();
         let Some(p) = p.as_ref() else { return };
-        p.hotkey.setStringValue(&ns(&s.hotkey));
-        p.folder_hotkey.setStringValue(&ns(&s.folder_hotkey));
-        p.prefs_hotkey.setStringValue(&ns(&s.prefs_hotkey));
+        for r in [&p.hotkey, &p.folder_hotkey, &p.prefs_hotkey] {
+            r.reload();
+        }
+        p.editor.reload_shortcut();
     });
 }
 
@@ -784,8 +783,8 @@ pub fn reload_hotkeys() {
     let a = app();
     PREFS.with(|p| {
         if let Some(p) = p.borrow().as_ref() {
-            for f in [&p.hotkey, &p.folder_hotkey, &p.prefs_hotkey] {
-                f.abortEditing();
+            for r in [&p.hotkey, &p.folder_hotkey, &p.prefs_hotkey] {
+                r.cancel();
             }
         }
     });
