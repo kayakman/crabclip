@@ -128,8 +128,13 @@ make install    # release build, signed, copied to /Applications and started
 ```
 
 The build is signed with the first "Developer ID Application" identity in your
-keychain, or ad-hoc if there is none (`SIGN_ID=- make install` forces ad-hoc).
-With an ad-hoc signature macOS may ask again for permissions after a rebuild.
+keychain, else a self-signed identity named "crabclip Local Signing" if you made
+one, else ad-hoc (`SIGN_ID=- make install` forces ad-hoc). With an ad-hoc
+signature macOS may ask again for permissions (Accessibility) after a rebuild; a
+stable identity keeps them. To make the local one: Keychain Access › Certificate
+Assistant › Create a Certificate…, name "crabclip Local Signing", type "Code
+Signing". The first build signed with it asks to use its key: choose Always
+Allow, or `make build` waits for that answer.
 
 Permissions: **Accessibility** is only needed for "⏎ pastes" (it sends ⌘V to
 the app in front); without it crabclip copies and you paste. Importing from

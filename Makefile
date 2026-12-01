@@ -5,8 +5,11 @@ VERSION   := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 BUILD_NO  := $(shell date +%Y%m%d%H%M)
 OUT       := build/$(APP).app
 INSTALL   := /Applications/$(APP).app
-# First Developer ID identity in the keychain, else ad-hoc ("-").
-SIGN_ID   ?= $(or $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1),-)
+# First Developer ID identity in the keychain, else the local self-signed
+# "crabclip Local Signing" identity, else ad-hoc ("-"). A stable identity keeps
+# macOS privacy grants (Accessibility) valid across rebuilds; ad-hoc does not.
+LOCAL_SIGN_ID := crabclip Local Signing
+SIGN_ID   ?= $(or $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1),$(shell security find-identity -v -p codesigning 2>/dev/null | grep -qF '"$(LOCAL_SIGN_ID)"' && echo '$(LOCAL_SIGN_ID)'),-)
 COLLECTIVE_DIR := $(HOME)/Library/Containers/com.generation-loss.collective/Data/Library/Application Support/Collective
 
 .DEFAULT_GOAL := help
@@ -21,7 +24,7 @@ help: ## Show this help
 	@echo
 	@echo "Data:  ~/Library/Application Support/crabclip/crabclip.db (SQLite, zstd blobs, FTS5 trigram)"
 	@echo "Logs:  ~/Library/Logs/crabclip.log"
-	@echo "Sign:  SIGN_ID='$(SIGN_ID)' (default: first Developer ID identity, else ad-hoc \"-\")"
+	@echo "Sign:  SIGN_ID='$(SIGN_ID)' (default: first Developer ID identity, else \"$(LOCAL_SIGN_ID)\", else ad-hoc \"-\")"
 
 build: bundle ## Release build + signed build/crabclip.app
 
