@@ -152,6 +152,7 @@ define_class!(
     unsafe impl NSWindowDelegate for Handler {
         #[unsafe(method(windowDidResignKey:))]
         fn window_did_resign_key(&self, n: &NSNotification) {
+            super::prefs::resigned_key(n);
             app().window_resigned_key(n);
         }
 

@@ -87,3 +87,34 @@ fn shortcut_settings_roundtrip_and_old_settings() {
     db.set_setting("folder_shortcuts", "cmd+1\t  Notes \nbroken line\ncmd+2\t\n").unwrap();
     assert_eq!(Settings::load(&db).folder_shortcuts, vec![FolderShortcut { folder: "Notes".into(), hotkey: "cmd+1".into() }]);
 }
+
+#[test]
+fn recording_a_shortcut() {
+    use crabclip::hotkeys::{Recorded, record};
+    let (b, v, f5, esc, del, fwd_del) = (0x0b, 0x09, 0x60, 0x35, 0x33, 0x75);
+    // record(code, ctrl, alt, shift, cmd)
+    assert_eq!(record(b, false, false, true, true), Recorded::Shortcut("shift+cmd+b".into()));
+    assert_eq!(record(v, true, true, true, true), Recorded::Shortcut("ctrl+alt+shift+cmd+v".into()));
+    assert_eq!(hotkeys::label("shift+cmd+b"), "⇧⌘B");
+    // The key's place, whatever the layout types there: what global-hotkey registers.
+    assert!(hotkeys::parse("ctrl+alt+shift+cmd+v").is_ok());
+    // Esc cancels, ⌫ / ⌦ remove; with a modifier they are ordinary keys.
+    assert_eq!(record(esc, false, false, false, false), Recorded::Cancel);
+    assert_eq!(record(del, false, false, false, false), Recorded::Remove);
+    assert_eq!(record(fwd_del, false, false, false, false), Recorded::Remove);
+    assert_eq!(record(del, false, false, false, true), Recorded::Shortcut("cmd+Backspace".into()));
+    assert_eq!(record(esc, true, false, false, false), Recorded::Shortcut("ctrl+Escape".into()));
+    // A key alone, or with only ⇧, would take it from typing; F keys may.
+    assert!(matches!(record(b, false, false, false, false), Recorded::Rejected(_)));
+    assert!(matches!(record(b, false, false, true, false), Recorded::Rejected(_)));
+    assert_eq!(record(f5, false, false, false, false), Recorded::Shortcut("F5".into()));
+    assert_eq!(record(f5, false, false, true, false), Recorded::Shortcut("shift+F5".into()));
+    // A modifier key itself, or one not in the table, isn't a shortcut.
+    assert!(matches!(record(0x37, false, false, false, true), Recorded::Rejected(_)));
+    // Every key that can be recorded parses back.
+    for (_, code, _) in crabclip::hotkeys::KEYS {
+        if let Recorded::Shortcut(s) = record(*code, false, false, false, true) {
+            assert!(hotkeys::parse(&s).is_ok(), "{s}");
+        }
+    }
+}

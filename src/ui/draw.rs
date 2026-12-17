@@ -56,7 +56,7 @@ pub fn attrs(font: &NSFont, color: &NSColor, wrap: bool) -> objc2::rc::Retained<
     }
 }
 
-fn draw_text(text: &str, r: NSRect, font: &NSFont, color: &NSColor, wrap: bool) {
+pub(super) fn draw_text(text: &str, r: NSRect, font: &NSFont, color: &NSColor, wrap: bool) {
     let a = attrs(font, color, wrap);
     let s = unsafe { NSAttributedString::new_with_attributes(&NSString::from_str(text), &a) };
     let opts = NSStringDrawingOptions::UsesLineFragmentOrigin | NSStringDrawingOptions::TruncatesLastVisibleLine;
@@ -68,6 +68,23 @@ fn draw_text(text: &str, r: NSRect, font: &NSFont, color: &NSColor, wrap: bool) 
         r.size.height = need + 1.0;
     }
     s.drawWithRect_options_context(r, opts, None);
+}
+
+/// How big `text` draws on one line.
+pub(super) fn text_size(text: &str, font: &NSFont) -> NSSize {
+    let a = attrs(font, &NSColor::labelColor(), false);
+    unsafe { NSAttributedString::new_with_attributes(&NSString::from_str(text), &a) }.size()
+}
+
+/// One line of `text` centered in `r`.
+pub(super) fn draw_text_centered(text: &str, r: NSRect, font: &NSFont, color: &NSColor) {
+    let a = attrs(font, color, false);
+    let s = unsafe { NSAttributedString::new_with_attributes(&NSString::from_str(text), &a) };
+    let size = s.size();
+    s.drawAtPoint(NSPoint::new(
+        r.origin.x + ((r.size.width - size.width) / 2.0).max(0.0).floor(),
+        r.origin.y + ((r.size.height - size.height) / 2.0).floor(),
+    ));
 }
 
 // ------------------------------------------------------------------ pills

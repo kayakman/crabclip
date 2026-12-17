@@ -303,7 +303,7 @@ fn clipy_key_combos() {
     // with the same code (Japanese layouts' @ ^ : sit on ANSI's [ = ') are
     // the same key.
     let mut by_code = std::collections::HashMap::new();
-    for (name, code, _) in crabclip::clipy::KEYS {
+    for (name, code, _) in crabclip::hotkeys::KEYS {
         let spec = combo(&format!(r#"{{"key":"{name}","modifiers":256,"doubledModifiers":false}}"#)).unwrap();
         let hk = crabclip::hotkeys::parse(&spec).unwrap_or_else(|e| panic!("{name}: {e}"));
         let first = *by_code.entry(*code).or_insert(hk.id());

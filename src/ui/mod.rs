@@ -7,6 +7,7 @@ mod draw;
 mod files;
 pub mod folders;
 pub mod prefs;
+mod recorder;
 mod snippets;
 
 use crate::db::{Db, Detail, Filter, Kind, RowInfo};
@@ -452,6 +453,19 @@ impl App {
             btn.setToolTip(Some(&NSString::from_str(&tip)));
         }
         failed
+    }
+
+    /// While a shortcut is being recorded: none of ours is registered, so
+    /// pressing one reaches the recorder instead of opening something.
+    /// `register_hotkeys` brings them back.
+    pub fn suspend_hotkeys(&self) {
+        if let Some((m, current)) = self.hotkey.borrow_mut().as_mut() {
+            for old in current.drain(..) {
+                let _ = m.unregister(old);
+            }
+        }
+        self.hotkey_actions.borrow_mut().clear();
+        log!("hotkey: paused while recording a shortcut");
     }
 
     fn hotkey_pressed(&self, id: u32) {
