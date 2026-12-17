@@ -27,6 +27,23 @@ fn copies_end(base: &[u8]) -> Vec<u8> {
     h
 }
 
+/// Sealing a clip whose secret is already stored sealed (copied while the
+/// key was unavailable) collides with it.
+fn seal_error(e: rusqlite::Error) -> String {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation => {
+            "The same secret is already stored encrypted: delete this clip instead.".to_string()
+        }
+        e => e.to_string(),
+    }
+}
+
+/// A sealed clip's keyed hash ("pw:" and 32 bytes), not a content hash
+/// that happens to start with "pw:".
+fn is_secret_hash(h: &[u8]) -> bool {
+    h.len() == 35 && h.starts_with(b"pw:")
+}
+
 fn copy_hash(base: &[u8], id: i64) -> Vec<u8> {
     let mut h = base.to_vec();
     h.extend_from_slice(COPY_MARK);
@@ -1060,9 +1077,9 @@ impl Db {
                 if want {
                     // Its copies ("copy on the top") hold the same secret.
                     let copies = Self::copies_of(&tx, id).map_err(|e| e.to_string())?;
-                    Self::seal_clip(&tx, id, v).map_err(|e| e.to_string())?;
+                    Self::seal_clip(&tx, id, v).map_err(seal_error)?;
                     for other in copies {
-                        Self::seal_clip(&tx, other, v).map_err(|e| e.to_string())?;
+                        Self::seal_clip(&tx, other, v).map_err(seal_error)?;
                         tx.execute("INSERT OR IGNORE INTO tags(clip_id, tag) VALUES(?, ?)", params![other, PASSWORD])
                             .map_err(|e| e.to_string())?;
                         Self::reindex(&tx, other).map_err(|e| e.to_string())?;
@@ -1087,7 +1104,7 @@ impl Db {
     fn copies_of(tx: &Connection, id: i64) -> Result<Vec<i64>> {
         let hash: Vec<u8> = tx.query_row("SELECT hash FROM clips WHERE id=?", [id], |r| r.get(0))?;
         let base = split_copy(&hash).0.to_vec();
-        if base.starts_with(b"pw:") {
+        if is_secret_hash(&base) {
             return Ok(vec![]);
         }
         let mut st = tx.prepare("SELECT id, hash FROM clips WHERE hash >= ?1 AND hash < ?2 AND id <> ?3")?;
@@ -1120,7 +1137,7 @@ impl Db {
             tx.query_row("SELECT text_z, hash FROM clips WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let text_z = text_z.map(|z| if crate::vault::is_sealed(&z) { z } else { v.seal(&z) });
         let hash = match split_copy(&hash) {
-            (base, _) if base.starts_with(b"pw:") => hash,
+            (base, _) if is_secret_hash(base) => hash,
             (base, None) => v.secret_hash(base),
             (base, Some(_)) => copy_hash(&v.secret_hash(base), id),
         };
@@ -1641,8 +1658,15 @@ impl Db {
         if self.is_sealed(id) {
             return Err("Its text is encrypted (password tag): remove the tag to edit it.".into());
         }
+        // A copy pasted on the top whose content stays the same keeps its own
+        // hash, rather than merging into its original.
+        let old: Vec<u8> = self.conn.query_row("SELECT hash FROM clips WHERE id=?", [id], |r| r.get(0)).map_err(e)?;
+        let hash = match split_copy(&old) {
+            (base, Some(_)) if base == c.hash.as_slice() => old.clone(),
+            _ => c.hash.clone(),
+        };
         let other: Option<i64> =
-            self.conn.query_row("SELECT id FROM clips WHERE hash=?", [&c.hash], |r| r.get(0)).optional().map_err(e)?;
+            self.conn.query_row("SELECT id FROM clips WHERE hash=?", [&hash], |r| r.get(0)).optional().map_err(e)?;
         if let Some(other) = other {
             if other != id {
                 let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate).map_err(e)?;
@@ -1687,7 +1711,7 @@ impl Db {
             params![
                 id,
                 c.kind.as_str(),
-                c.hash,
+                hash,
                 c.preview,
                 text_z,
                 c.text.as_ref().map(|t| t.len() as i64).unwrap_or(0),

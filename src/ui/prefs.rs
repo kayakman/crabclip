@@ -261,7 +261,7 @@ fn fill(window: &NSWindow) {
     f.note("Off: ⏎ only copies the clip. ⌘⏎ always does the other.");
     let paste_idx = ON_PASTE.iter().position(|(k, _)| *k == s.on_paste).unwrap_or(0);
     let on_paste = f.popup("Pasting a clip:", &ON_PASTE.iter().map(|(_, t)| *t).collect::<Vec<_>>(), paste_idx);
-    f.note("A copy keeps the tags, not the star or the folders. Passwords always move.");
+    f.note("A copy keeps the tags, not the star or the folders. Passwords and the newest clip are never copied.");
     f.label("Accessibility:");
     let ax = NSTextField::labelWithString(&ns(""), mtm);
     ax.setFrame(rect(220.0, f.y + 3.0, 200.0, 18.0));

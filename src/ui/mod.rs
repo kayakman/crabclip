@@ -1084,8 +1084,10 @@ impl App {
         }
         let on_paste = self.settings.borrow().on_paste.clone();
         let now = timefmt::now_ms();
-        // A password is never stored twice: it moves instead.
-        let copied = on_paste == "copy" && !self.db.is_sealed(id);
+        // A password is never stored twice, and the newest clip isn't stacked
+        // on itself: they move instead.
+        let newest = self.db.search(&crate::db::Filter { query: "", starred: false, app: None }, 1).ok().and_then(|v| v.first().copied());
+        let copied = on_paste == "copy" && !self.db.is_sealed(id) && newest != Some(id);
         if copied {
             match self.db.copy_to_top(id, now) {
                 Ok(new) => log!("paste: clip {id} copied on the top as {new}"),
@@ -1767,12 +1769,19 @@ impl App {
             match self.db.set_tags(id, &vals) {
                 Ok(tags) => {
                     log!("tags: clip {id} -> {}", tags.join(","));
-                    if tags.iter().any(|t| t == crate::db::PASSWORD) && !have.iter().any(|t| t == crate::db::PASSWORD) {
+                    let sealed = tags.iter().any(|t| t == crate::db::PASSWORD) && !have.iter().any(|t| t == crate::db::PASSWORD);
+                    if sealed {
                         let _ = self.jobs.send(Job::Scrub);
                     }
                     self.fill_tags(&tags);
-                    self.invalidate(id);
-                    self.reload_row_of(id);
+                    if sealed {
+                        // Its copies or original were sealed with it.
+                        self.invalidate_all();
+                        self.ui().table.reloadData();
+                    } else {
+                        self.invalidate(id);
+                        self.reload_row_of(id);
+                    }
                     if self.selected_id() == Some(id) {
                         self.update_preview();
                     }

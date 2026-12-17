@@ -182,3 +182,19 @@ fn sealing_a_clip_seals_its_copies() {
     let again = insert(&db, 5, secret).id();
     assert_ne!(again, copy);
 }
+
+#[test]
+fn rebuilding_a_copy_keeps_it_apart() {
+    let db = Db::open_memory().unwrap();
+    let id = insert(&db, 1, "the same words").id();
+    let copy = db.copy_to_top(id, 2).unwrap();
+    // As the startup file-reference fix does: the same content rebuilt.
+    let same = build(capture(3, "the same words"), &Settings::default()).unwrap();
+    assert_eq!(db.set_text(copy, &same, 3).unwrap(), copy);
+    assert_eq!(search(&db, "same"), vec![copy, id]);
+    // New text makes it a clip of its own; the original's text merges into it.
+    let other = build(capture(4, "other words"), &Settings::default()).unwrap();
+    assert_eq!(db.set_text(copy, &other, 3).unwrap(), copy);
+    assert_eq!(db.set_text(copy, &same, 3).unwrap(), id);
+    assert_eq!(db.count().unwrap(), 1);
+}
