@@ -119,3 +119,66 @@ fn sealing_leaves_no_plaintext_in_the_files() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pasted_clips_move_stay_or_get_a_copy() {
+    let db = Db::open_memory().unwrap();
+    let a = insert(&db, 1, "first clip text").id();
+    let b = insert(&db, 2, "second clip text").id();
+    db.set_tags(b, &["work".into()]).unwrap();
+    db.set_star(b, true).unwrap();
+    assert_eq!(search(&db, ""), vec![b, a]);
+
+    // "keep": only counted.
+    db.touch_pasted(a, 3, false).unwrap();
+    assert_eq!(search(&db, ""), vec![b, a]);
+    // "move" (the default).
+    db.touch_pasted(a, 4, true).unwrap();
+    assert_eq!(search(&db, ""), vec![a, b]);
+
+    // "copy": a new clip on the top, the original where it was.
+    let c = db.copy_to_top(b, 5).unwrap();
+    assert_eq!(search(&db, ""), vec![c, a, b]);
+    assert_eq!(db.reps(c).unwrap(), db.reps(b).unwrap());
+    let d = db.detail(c).unwrap().unwrap();
+    assert_eq!(d.text.as_deref(), Some("second clip text"));
+    assert_eq!(d.tags, vec!["work"]);
+    assert!(!d.starred, "the star stays on the original");
+    assert_eq!(search(&db, "second"), vec![c, b]);
+    assert_eq!(search(&db, "tag:work"), vec![c, b]);
+    // A copy of a copy, and copying the text again still finds the original.
+    let e = db.copy_to_top(c, 6).unwrap();
+    assert_eq!(search(&db, "second"), vec![e, c, b]);
+    assert_eq!(insert(&db, 7, "second clip text"), Inserted::Existing(b));
+    assert_eq!(search(&db, ""), vec![b, e, c, a]);
+    // Deleting the original leaves the copies.
+    db.delete(b).unwrap();
+    assert_eq!(search(&db, "second"), vec![e, c]);
+}
+
+#[test]
+fn sealing_a_clip_seals_its_copies() {
+    crabclip::vault::use_key([7u8; 32]);
+    let db = Db::open_memory().unwrap();
+    let secret = "hunter2-copied-twice-battery";
+    let id = insert(&db, 1, secret).id();
+    let copy = db.copy_to_top(id, 2).unwrap();
+    assert_eq!(search(&db, "hunter2"), vec![copy, id]);
+
+    db.set_tags(id, &["password".into()]).unwrap();
+    assert!(search(&db, "hunter2").is_empty(), "no copy left in clear");
+    assert_eq!(db.row(copy).unwrap().unwrap().preview, SEALED_PREVIEW);
+    assert_eq!(db.tags(copy).unwrap(), vec!["password"]);
+    assert_eq!(db.detail(copy).unwrap().unwrap().text.as_deref(), Some(secret));
+    assert_eq!(insert(&db, 3, secret), Inserted::Existing(id));
+    // With the original gone, a sealed copy still catches the secret.
+    db.delete(id).unwrap();
+    assert_eq!(insert(&db, 4, secret), Inserted::Existing(copy));
+    assert_eq!(db.count().unwrap(), 1);
+
+    // Unsealed again, the copy keeps a hash of its own.
+    db.set_tags(copy, &[]).unwrap();
+    assert_eq!(search(&db, "hunter2"), vec![copy]);
+    let again = insert(&db, 5, secret).id();
+    assert_ne!(again, copy);
+}

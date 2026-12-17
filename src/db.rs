@@ -7,6 +7,33 @@ use std::path::{Path, PathBuf};
 
 pub type Result<T> = rusqlite::Result<T>;
 
+/// In the hash of a clip pasted as a copy on the top, between the hash of
+/// its content and its own id.
+const COPY_MARK: &[u8] = b"\0copy\0";
+
+/// A hash: the content's, and the copy suffix when it is a copy.
+fn split_copy(hash: &[u8]) -> (&[u8], Option<&[u8]>) {
+    match hash.windows(COPY_MARK.len()).position(|w| w == COPY_MARK) {
+        Some(i) => (&hash[..i], Some(&hash[i..])),
+        None => (hash, None),
+    }
+}
+
+/// Past every hash of `base`'s copies (COPY_MARK starts with a 0 byte):
+/// `hash >= base AND hash < copies_end(base)` holds the clip and its copies.
+fn copies_end(base: &[u8]) -> Vec<u8> {
+    let mut h = base.to_vec();
+    h.push(1);
+    h
+}
+
+fn copy_hash(base: &[u8], id: i64) -> Vec<u8> {
+    let mut h = base.to_vec();
+    h.extend_from_slice(COPY_MARK);
+    h.extend_from_slice(&id.to_le_bytes());
+    h
+}
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS clips(
   id          INTEGER PRIMARY KEY,
@@ -458,8 +485,14 @@ impl Db {
         };
         if existing.is_none() {
             if let Some(sh) = &secret_hash {
-                let sealed: Option<i64> =
-                    tx.query_row("SELECT id FROM clips WHERE hash=?", [sh], |r| r.get(0)).optional()?;
+                // The sealed clip, or a copy of it pasted on the top.
+                let sealed: Option<i64> = tx
+                    .query_row(
+                        "SELECT id FROM clips WHERE hash >= ?1 AND hash < ?2 ORDER BY hash = ?1 DESC, copied_at DESC LIMIT 1",
+                        params![sh, copies_end(sh)],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
                 if let Some(id) = sealed {
                     // Keep it sealed: only the copy metadata changes.
                     tx.execute(
@@ -780,6 +813,35 @@ impl Db {
         Ok(())
     }
 
+    /// "Copy on the top": a new clip with the content, tags and source of
+    /// `id`, copied at `ts`; `id` stays where it was. Not its star, folders
+    /// or counts. Its hash is `id`'s with COPY_MARK and its own id, so it is
+    /// unique and new copies of the content still find the original.
+    pub fn copy_to_top(&self, id: i64, ts: i64) -> Result<i64> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)?;
+        let hash: Vec<u8> = tx.query_row("SELECT hash FROM clips WHERE id=?", [id], |r| r.get(0))?;
+        let new: i64 = tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM clips", [], |r| r.get(0))?;
+        let hash = copy_hash(split_copy(&hash).0, new);
+        tx.execute(
+            "INSERT INTO clips(id, created_at, copied_at, kind, hash, preview, text_z, text_len, starred, copy_count, \
+             paste_count, app_bundle, app_name, app_path, window_title, source_path, source_url, img_w, img_h, \
+             img_scale, thumb, ocr_text, ocr_state, types, raw_size, stored_size) \
+             SELECT ?2, ?3, ?3, kind, ?4, preview, text_z, text_len, 0, 1, 1, app_bundle, app_name, app_path, \
+             window_title, source_path, source_url, img_w, img_h, img_scale, thumb, ocr_text, ocr_state, types, \
+             raw_size, stored_size FROM clips WHERE id=?1",
+            params![id, new, ts, hash],
+        )?;
+        tx.execute(
+            "INSERT INTO reps(clip_id, item, uti, codec, raw_size, data) \
+             SELECT ?2, item, uti, codec, raw_size, data FROM reps WHERE clip_id=?1 ORDER BY item, rowid",
+            params![id, new],
+        )?;
+        tx.execute("INSERT INTO tags(clip_id, tag) SELECT ?2, tag FROM tags WHERE clip_id=?1", params![id, new])?;
+        Self::reindex(&tx, new)?;
+        tx.commit()?;
+        Ok(new)
+    }
+
     pub fn touch_pasted(&self, id: i64, ts: i64, move_to_top: bool) -> Result<()> {
         if move_to_top {
             self.conn.execute(
@@ -996,7 +1058,15 @@ impl Db {
                      or it is not the key these clips were sealed with.",
                 )?;
                 if want {
+                    // Its copies ("copy on the top") hold the same secret.
+                    let copies = Self::copies_of(&tx, id).map_err(|e| e.to_string())?;
                     Self::seal_clip(&tx, id, v).map_err(|e| e.to_string())?;
+                    for other in copies {
+                        Self::seal_clip(&tx, other, v).map_err(|e| e.to_string())?;
+                        tx.execute("INSERT OR IGNORE INTO tags(clip_id, tag) VALUES(?, ?)", params![other, PASSWORD])
+                            .map_err(|e| e.to_string())?;
+                        Self::reindex(&tx, other).map_err(|e| e.to_string())?;
+                    }
                 } else {
                     Self::unseal_clip(&tx, id, v)?;
                 }
@@ -1010,6 +1080,26 @@ impl Db {
         };
         run()?;
         self.tags(id).map_err(|e| e.to_string())
+    }
+
+    /// The other clips with the same unsealed content: the original and
+    /// the copies pasted on the top.
+    fn copies_of(tx: &Connection, id: i64) -> Result<Vec<i64>> {
+        let hash: Vec<u8> = tx.query_row("SELECT hash FROM clips WHERE id=?", [id], |r| r.get(0))?;
+        let base = split_copy(&hash).0.to_vec();
+        if base.starts_with(b"pw:") {
+            return Ok(vec![]);
+        }
+        let mut st = tx.prepare("SELECT id, hash FROM clips WHERE hash >= ?1 AND hash < ?2 AND id <> ?3")?;
+        let rows = st.query_map(params![base, copies_end(&base), id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (other, h) = r?;
+            if split_copy(&h).0 == base.as_slice() {
+                out.push(other);
+            }
+        }
+        Ok(out)
     }
 
     fn seal_clip(tx: &Connection, id: i64, v: &crate::vault::Vault) -> Result<()> {
@@ -1029,7 +1119,11 @@ impl Db {
         let (text_z, hash): (Option<Vec<u8>>, Vec<u8>) =
             tx.query_row("SELECT text_z, hash FROM clips WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let text_z = text_z.map(|z| if crate::vault::is_sealed(&z) { z } else { v.seal(&z) });
-        let hash = if hash.starts_with(b"pw:") { hash } else { v.secret_hash(&hash) };
+        let hash = match split_copy(&hash) {
+            (base, _) if base.starts_with(b"pw:") => hash,
+            (base, None) => v.secret_hash(base),
+            (base, Some(_)) => copy_hash(&v.secret_hash(base), id),
+        };
         tx.execute(
             "UPDATE clips SET text_z=?2, hash=?3, preview=?4, thumb=NULL, ocr_text=NULL, ocr_state=1, source_path=NULL, \
              stored_size=(SELECT COALESCE(SUM(length(data)),0) FROM reps WHERE clip_id=?1) WHERE id=?1",
@@ -1080,7 +1174,11 @@ impl Db {
         if kind == Kind::Image {
             thumb = crate::ingest::primary_image(&reps).and_then(|p| crate::imageio::thumbnail(&p.data, 760, 300));
         }
-        let hash = crate::ingest::content_hash(kind, &reps).ok_or("cannot rebuild the clip's hash")?;
+        let mut hash = crate::ingest::content_hash(kind, &reps).ok_or("cannot rebuild the clip's hash")?;
+        let old: Vec<u8> = tx.query_row("SELECT hash FROM clips WHERE id=?", [id], |r| r.get(0)).map_err(e)?;
+        if split_copy(&old).1.is_some() {
+            hash = copy_hash(&hash, id);
+        }
         let files = crate::ingest::file_paths(&reps);
         let source_path = if files.len() == 1 { files.first().cloned() } else { None };
         tx.execute(

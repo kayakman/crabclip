@@ -44,7 +44,9 @@ pub struct Settings {
     /// Where the window opens: "last" position, under the "menubar" icon, or at the "mouse".
     pub open_at: String,
     pub launch_at_login: bool,
-    pub move_to_top: bool,
+    /// A clip pasted (or copied) from the history: "move" it to the top,
+    /// put a "copy" of it on the top, or "keep" it where it is.
+    pub on_paste: String,
     /// ⏎ pastes into the frontmost app; off (default): ⏎ only copies.
     pub enter_pastes: bool,
     pub ocr: bool,
@@ -76,7 +78,7 @@ impl Default for Settings {
             folder_shortcuts: Vec::new(),
             open_at: "last".into(),
             launch_at_login: true,
-            move_to_top: true,
+            on_paste: "move".into(),
             enter_pastes: false,
             ocr: true,
             row_height: 72.0,
@@ -137,7 +139,11 @@ impl Settings {
             folder_shortcuts: get("folder_shortcuts").map(|v| folder_shortcuts_from_str(&v)).unwrap_or(d.folder_shortcuts),
             open_at: get("open_at").unwrap_or(d.open_at),
             launch_at_login: flag("launch_at_login", d.launch_at_login),
-            move_to_top: flag("move_to_top", d.move_to_top),
+            on_paste: get("on_paste")
+                .filter(|v| ["move", "copy", "keep"].contains(&v.as_str()))
+                // Before: a "move pasted clips to the top" checkbox.
+                .or_else(|| get("move_to_top").map(|v| if v == "1" { "move" } else { "keep" }.into()))
+                .unwrap_or(d.on_paste),
             enter_pastes: flag("enter_pastes", d.enter_pastes),
             ocr: flag("ocr", d.ocr),
             row_height: get("row_height").and_then(|v| v.parse().ok()).unwrap_or(d.row_height),
@@ -193,7 +199,7 @@ impl Settings {
             ("folder_shortcuts", folder_shortcuts_to_string(&self.folder_shortcuts)),
             ("open_at", self.open_at.clone()),
             ("launch_at_login", b(self.launch_at_login)),
-            ("move_to_top", b(self.move_to_top)),
+            ("on_paste", self.on_paste.clone()),
             ("enter_pastes", b(self.enter_pastes)),
             ("ocr", b(self.ocr)),
             ("row_height", self.row_height.to_string()),

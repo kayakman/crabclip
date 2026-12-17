@@ -21,3 +21,19 @@ fn view_settings_roundtrip_and_clamp() {
     let n = Settings::load(&db);
     assert_eq!((n.ui_scale, n.font_size), (100.0, 13.0));
 }
+
+#[test]
+fn on_paste_setting_and_the_old_checkbox() {
+    let db = Db::open_memory().unwrap();
+    assert_eq!(Settings::load(&db).on_paste, "move");
+    // The "move pasted clips to the top" checkbox it replaces.
+    db.set_setting("move_to_top", "0").unwrap();
+    assert_eq!(Settings::load(&db).on_paste, "keep");
+    db.set_setting("move_to_top", "1").unwrap();
+    assert_eq!(Settings::load(&db).on_paste, "move");
+    let s = Settings { on_paste: "copy".into(), ..Settings::load(&db) };
+    s.save(&db);
+    assert_eq!(Settings::load(&db).on_paste, "copy");
+    db.set_setting("on_paste", "sideways").unwrap();
+    assert_eq!(Settings::load(&db).on_paste, "move");
+}

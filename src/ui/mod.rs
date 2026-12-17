@@ -1082,8 +1082,18 @@ impl App {
             beep();
             return;
         }
-        let move_top = self.settings.borrow().move_to_top;
-        let _ = self.db.touch_pasted(id, timefmt::now_ms(), move_top);
+        let on_paste = self.settings.borrow().on_paste.clone();
+        let now = timefmt::now_ms();
+        // A password is never stored twice: it moves instead.
+        let copied = on_paste == "copy" && !self.db.is_sealed(id);
+        if copied {
+            match self.db.copy_to_top(id, now) {
+                Ok(new) => log!("paste: clip {id} copied on the top as {new}"),
+                Err(e) => log!("paste: copy of clip {id}: {e}"),
+            }
+        } else {
+            let _ = self.db.touch_pasted(id, now, on_paste != "keep");
+        }
         self.invalidate(id);
         self.dirty.set(true);
         if !paste {

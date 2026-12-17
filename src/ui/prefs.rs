@@ -20,6 +20,11 @@ const OPEN_AT: &[(&str, &str)] = &[
     ("menubar", "Under the menu bar icon"),
     ("mouse", "At the mouse pointer"),
 ];
+const ON_PASTE: &[(&str, &str)] = &[
+    ("move", "Moves it to the top"),
+    ("copy", "Puts a copy on the top"),
+    ("keep", "Leaves it where it is"),
+];
 const ROWS: &[(f64, &str)] = &[(52.0, "Compact"), (72.0, "Normal"), (96.0, "Large"), (128.0, "Huge")];
 const FONTS: &[f64] = &[11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0, 24.0];
 const ZSTD: &[(i32, &str)] = &[(3, "Fast (zstd 3)"), (9, "Balanced (zstd 9)"), (19, "Smallest (zstd 19)")];
@@ -36,7 +41,7 @@ struct Prefs {
     editor: Retained<super::snippets::Editor>,
     open_at: Retained<NSPopUpButton>,
     login: Retained<NSButton>,
-    move_top: Retained<NSButton>,
+    on_paste: Retained<NSPopUpButton>,
     enter_pastes: Retained<NSButton>,
     ocr: Retained<NSButton>,
     rows: Retained<NSPopUpButton>,
@@ -252,9 +257,11 @@ fn fill(window: &NSWindow) {
     f.note(hotkey_note);
     f.label("Behavior:");
     let login = f.check("Launch at login (restarts if it ever crashes)", s.launch_at_login);
-    let move_top = f.check("Move pasted clips to the top", s.move_to_top);
     let enter_pastes = f.check("⏎ pastes into the app in front", s.enter_pastes);
     f.note("Off: ⏎ only copies the clip. ⌘⏎ always does the other.");
+    let paste_idx = ON_PASTE.iter().position(|(k, _)| *k == s.on_paste).unwrap_or(0);
+    let on_paste = f.popup("Pasting a clip:", &ON_PASTE.iter().map(|(_, t)| *t).collect::<Vec<_>>(), paste_idx);
+    f.note("A copy keeps the tags, not the star or the folders. Passwords always move.");
     f.label("Accessibility:");
     let ax = NSTextField::labelWithString(&ns(""), mtm);
     ax.setFrame(rect(220.0, f.y + 3.0, 200.0, 18.0));
@@ -363,7 +370,7 @@ fn fill(window: &NSWindow) {
             editor,
             open_at,
             login,
-            move_top,
+            on_paste,
             enter_pastes,
             ocr,
             rows,
@@ -576,7 +583,7 @@ pub fn changed(_sender: Option<&AnyObject>) {
         }
         p.scale_label.setStringValue(&ns(&format!("{}%", s.ui_scale)));
         s.launch_at_login = on(&p.login);
-        s.move_to_top = on(&p.move_top);
+        s.on_paste = ON_PASTE.get(p.on_paste.indexOfSelectedItem().max(0) as usize).map(|x| x.0).unwrap_or("move").into();
         s.enter_pastes = on(&p.enter_pastes);
         s.ocr = on(&p.ocr);
         s.img_scale_pct = p.img_pct.stringValue().to_string().trim().parse::<u32>().unwrap_or(100).clamp(5, 100);
